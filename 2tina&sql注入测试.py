@@ -535,28 +535,6 @@ class BurpExtender(IBurpExtender, ITab, IHttpListener,IScannerCheck, IMessageEdi
             pass
 
     def get_payloads(self, value, key):
-        # base payloads from external list or defaults
-        payloads = list(self.external_payloads) if len(self.external_payloads) > 0 else ["'","''","\"","\"\""]
-        try:
-            lower_key = (key or '').lower()
-            lower_value = (value or '').lower()
-        except Exception:
-            lower_key = ''
-            lower_value = ''
-        # numeric contexts
-        try:
-            if re.match(r"^\d+$", str(value)):
-                for extra in ["-1","-0"]:
-                    if extra not in payloads:
-                        payloads.append(extra)
-        except Exception:
-            pass
-        # order/limit contexts
-        if ("limit" in lower_key or "order" in lower_key or "sort" in lower_key or
-            "asc" in lower_value or "desc" in lower_value):
-            for extra in [",111",",1"]:
-                if extra not in payloads:
-                    payloads.append(extra)
         return payloads
 
     def checkVul(self,baseRequestResponse, toolFlag):
@@ -931,12 +909,47 @@ class BurpExtender(IBurpExtender, ITab, IHttpListener,IScannerCheck, IMessageEdi
 
         res = helpers.bytesToString(requestResponse.getResponse())
         if res != None:
+            # 检查数据库错误模式
             for each in errorPattern:
                 pattern = re.compile(each, re.IGNORECASE)
                 if pattern.search(res):
                     error_sign = " Err"
                     is_vulnerable = True  # 数据库错误表示成功
                     break
+            
+            # 增强检测：检查时间延迟相关的响应
+            if diffTime > 5000:  # 如果响应时间超过5秒
+                if "time" not in change_sign:
+                    change_sign += " time >5"
+                is_vulnerable = True
+            
+            # 增强检测：检查响应中是否包含SQL相关关键词
+            sql_related_keywords = [
+                "sql", "mysql", "mssql", "oracle", "postgresql", "sqlite", 
+                "database", "select", "from", "where", "union", "query",
+                "mysql_fetch", "mysql_query", "pg_query", "sqlite3"
+            ]
+            
+            # 检查响应内容中是否有SQL相关错误或信息
+            lower_res = res.lower()
+            for keyword in sql_related_keywords:
+                if keyword in lower_res and not is_vulnerable:
+                    # 额外验证：检查是否包含典型的SQL错误模式
+                    if any(error_indicator in lower_res for error_indicator in [
+                        "error", "exception", "warning", "fatal", "parse error", 
+                        "syntax error", "unknown column", "table", "column"
+                    ]):
+                        is_vulnerable = True
+                        error_sign += " SQL-rel"
+            
+            # 检查响应长度异常变化（可能的布尔型注入）
+            if len(resultLenList) >= 2:
+                # 比较当前响应与原始响应的差异
+                current_len = resultLenList[-1]
+                if abs(current_len - original_data_len) > 100 and not is_vulnerable:
+                    # 如果响应长度差异很大，可能是注入成功
+                    change_sign += " len±"
+                    is_vulnerable = True
 
         # 创建LogEntry并设置漏洞状态
         logEntry = self.LogEntry(self.count, requestResponse,
